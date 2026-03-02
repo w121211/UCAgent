@@ -901,6 +901,7 @@ stage:
           args_pattern: ["env", "ref_model"]
           args_test_func_prefix: "test_api_{DUT}_"
           args_error_msg: "第一个参数必须为env，第二个参数必须ref_model"
+          use_real_dut: true
     need_human_check: false # 验证复杂DUT时建议开启该人工检查
     reference_files:
       - "Guide_Doc/dut_test_template.md"
@@ -992,6 +993,7 @@ stage:
             batch_size: $(BATCH_SIZE_TC: 10)
             data_key: "TEST_TEMPLATE_IMP_REPORT"
             pre_report_file: "{OUT}/.TEST_TEMPLATE_IMP_REPORT.json"
+            use_real_dut: true
         need_human_check: false # 验证复杂DUT时建议开启该人工检查
 
   - name: static_bug_validation
