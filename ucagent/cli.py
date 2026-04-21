@@ -531,6 +531,17 @@ def get_args() -> argparse.Namespace:
     )
 
     parser.add_argument(
+        "--check-script-env",
+        dest="check_script_env",
+        type=str,
+        default=None,
+        help=("Path to a shared library (.so) that will be set as LD_PRELOAD before "
+              "running checker subprocesses. Required when the DUT Python package "
+              "embeds a VCS/Verilator .so with static TLS requirements (e.g. "
+              "output/Adder/_tlm_pbsb.so).")
+    )
+
+    parser.add_argument(
         "--web-console-session-host",
         type=str,
         default=None,
@@ -542,16 +553,6 @@ def get_args() -> argparse.Namespace:
         type=int,
         default=None,
         help=argparse.SUPPRESS,
-    )
-
-    parser.add_argument(
-        "--check_script_env",
-        type=str,
-        default=None,
-        help=("Path to a shared library (.so) that will be set as LD_PRELOAD before "
-              "running checker subprocesses. Required when the DUT Python package "
-              "embeds a VCS/Verilator .so with static TLS requirements (e.g. "
-              "output/Adder/_tlm_pbsb.so).")
     )
 
     args = parser.parse_args()
