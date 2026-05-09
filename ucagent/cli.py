@@ -531,14 +531,14 @@ def get_args() -> argparse.Namespace:
     )
 
     parser.add_argument(
-        "--check-script-env",
-        dest="check_script_env",
+        "--check-env",
+        action="append",
+        default=[],
         type=str,
-        default=None,
-        help=("Path to a shared library (.so) that will be set as LD_PRELOAD before "
-              "running checker subprocesses. Required when the DUT Python package "
-              "embeds a VCS/Verilator .so with static TLS requirements (e.g. "
-              "output/Adder/_tlm_pbsb.so).")
+        help=("Set environment variables for checker subprocesses in KEY=VALUE format. "
+              "Can be used multiple times. File path values are automatically resolved "
+              "to absolute paths. E.g. --check-env LD_PRELOAD=output/Adder/_tlm_pbsb.so "
+              "--check-env VCS_HOME=/opt/vcs")
     )
 
     parser.add_argument(
@@ -611,6 +611,38 @@ def parse_reference_files(ref_args: List[str]) -> Dict[int, List[str]]:
             ref_dict[stage_index] = []
         ref_dict[stage_index].extend(file_paths)
     return ref_dict
+
+
+def parse_check_env(raw_list: List[str]) -> Dict[str, str]:
+    """Parse --check-env KEY=VALUE arguments into a dictionary.
+
+    File path values are automatically resolved to absolute paths when the
+    file exists on disk.
+
+    Args:
+        raw_list: List of 'KEY=VALUE' strings from argparse.
+
+    Returns:
+        Dictionary mapping environment variable names to values.
+    """
+    env = {}
+    for item in raw_list:
+        if '=' not in item:
+            raise argparse.ArgumentTypeError(
+                f"Invalid --check-env format: '{item}'. Expected KEY=VALUE."
+            )
+        key, _, value = item.partition("=")
+        key = key.strip()
+        value = value.strip()
+        if not key:
+            raise argparse.ArgumentTypeError(
+                f"Invalid --check-env format: '{item}'. KEY cannot be empty."
+            )
+        # Auto-resolve file paths to absolute paths
+        if value and os.path.exists(value):
+            value = os.path.abspath(value)
+        env[key] = value
+    return env
 
 
 def do_check() -> None:
@@ -876,7 +908,7 @@ def run() -> None:
         no_history=args.no_history,
         enable_context_manage_tools=args.enable_context_manage_tools,
         exit_on_completion=args.exit_on_completion,
-        check_script_env=args.check_script_env,
+        check_env=parse_check_env(args.check_env),
     )
     if args.web_console_session_host is not None or \
        args.web_console_session_port is not None:

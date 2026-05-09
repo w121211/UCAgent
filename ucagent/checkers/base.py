@@ -33,39 +33,43 @@ class Checker:
     _is_init = False
     _need_human_check = False
     _cb_list = {}
-    _ld_preload_so = None  # Path to .so file for LD_PRELOAD isolation
+    _check_env = {}  # Environment variables for checker subprocess isolation
 
-    def set_ld_preload(self, so_file):
-        """Set the LD_PRELOAD .so file path for isolated execution.
+    def set_check_env(self, env_dict):
+        """Set environment variables for checker subprocess execution.
 
-        When set, safe_inspect_funcs() will use a subprocess with LD_PRELOAD
-        for importing files that depend on .so libraries, and _get_pytest_ex_env()
-        will include LD_PRELOAD for pytest subprocess execution.
+        Effects when env_dict is non-empty:
+        - Static analysis checkers (safe_inspect_funcs, _run_stub_check) will
+          run in an isolated subprocess with these environment variables.
+        - Pytest-based checkers will inject these variables into the pytest
+          subprocess environment via _get_pytest_ex_env().
+
+        When env_dict is empty (default), all checkers run in the default
+        in-process mode without subprocess isolation.
+
+        Args:
+            env_dict: Dictionary of environment variable KEY=VALUE pairs.
+                      Typically set from CLI --check-env arguments.
         """
-        if so_file:
-            self._ld_preload_so = os.path.abspath(so_file)
+        if env_dict:
+            self._check_env = dict(env_dict)
         return self
 
     def _get_pytest_ex_env(self):
-        """Return environment variables dict for pytest subprocess execution.
-
-        Includes LD_PRELOAD when configured, enabling pytest to load .so libraries.
-        """
-        if self._ld_preload_so:
-            return {"LD_PRELOAD": self._ld_preload_so}
-        return {}
+        """Return environment variables dict for pytest subprocess execution."""
+        return dict(self._check_env)
 
     def safe_inspect_funcs(self, target_file, func_pattern, **kw):
-        """Import-safe function inspection — delegates to subprocess when LD_PRELOAD is needed.
+        """Import-safe function inspection — delegates to subprocess when check_env is set.
 
-        When _ld_preload_so is set, inspects functions in an isolated subprocess
-        with LD_PRELOAD using the existing 'random_funcs' infrastructure.
+        When _check_env is non-empty, inspects functions in an isolated subprocess
+        with the configured environment variables.
         Otherwise, falls back to direct fc.get_target_from_file().
 
         Returns:
             list of dicts: [{"name": str, "args": [str], "source": str}, ...]
         """
-        if self._ld_preload_so:
+        if self._check_env:
             from ucagent.checkers.scripts.common import run_isolated_check_json
             passed, result = run_isolated_check_json(
                 checker_type="random_funcs",
@@ -75,7 +79,7 @@ class Checker:
                     "func_pattern": func_pattern,
                 },
                 workspace=self.workspace,
-                so_file=self._ld_preload_so,
+                check_env=self._check_env,
                 timeout=kw.get("timeout", 30),
             )
             if not passed:
@@ -91,27 +95,26 @@ class Checker:
             return [{"name": f.__name__, "args": fc.get_func_arg_list(f), "source": inspect.getsource(f)} for f in func_list]
 
     def _run_stub_check(self, spec, direct_func):
-        """Run a check function — via isolated subprocess when LD_PRELOAD is needed.
+        """Run a check function — via isolated subprocess when check_env is set.
 
-        For static analysis checkers that have get_stub_spec() and call check
-        functions which import .so files. When _ld_preload_so is set, routes
-        through run_isolated_check_json() (subprocess with LD_PRELOAD).
-        Otherwise calls direct_func directly in-process.
+        When _check_env is non-empty, routes through run_isolated_check_json()
+        (subprocess with configured environment). Otherwise calls direct_func
+        directly in-process.
 
         Args:
             spec: dict from get_stub_spec() with "checker_type" and "check_kwargs"
-            direct_func: The check function to call directly when no LD_PRELOAD needed
+            direct_func: The check function to call directly when no isolation needed
 
         Returns:
             Tuple[bool, dict]: (success, result)
         """
-        if self._ld_preload_so:
+        if self._check_env:
             from ucagent.checkers.scripts.common import run_isolated_check_json
             return run_isolated_check_json(
                 checker_type=spec["checker_type"],
                 check_kwargs=spec["check_kwargs"],
                 workspace=self.workspace,
-                so_file=self._ld_preload_so,
+                check_env=self._check_env,
                 timeout=spec["check_kwargs"].get("timeout", 30),
             )
         else:
@@ -346,7 +349,7 @@ class Checker:
         """Get the execution specification for running this checker in an isolated subprocess.
         
         Subclasses that support isolated execution (e.g. ones that import DUT code
-        requiring static TLS and LD_PRELOAD) must override this method.
+        requiring special environment setup) must override this method.
         
         Returns:
             dict: {

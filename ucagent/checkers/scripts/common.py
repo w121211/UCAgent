@@ -5,17 +5,18 @@ Common infrastructure for checker scripts.
 
 This module provides:
 1. Stub modules for safe import hooks (_StubModule, _PytestStub, safe_import_hook)
-2. Isolated subprocess execution with LD_PRELOAD (run_check, run_isolated_check)
+2. Isolated subprocess execution with custom environment (run_isolated_check,
+   run_isolated_check_json)
 3. JSON output utilities
 """
 
-import glob
+
 import json
 import os
 import re
 import subprocess
 import sys
-import sysconfig
+
 from typing import Any, Iterable, Optional, Tuple
 
 
@@ -106,8 +107,7 @@ def safe_output(data: dict):
 
 
 # ---------------------------------------------------------------------------
-# LD_PRELOAD isolated subprocess execution
-# (merged from ld_preload_runner.py)
+# Isolated subprocess execution
 # ---------------------------------------------------------------------------
 
 def _find_real_python_binary() -> str:
@@ -137,39 +137,7 @@ def _find_real_python_binary() -> str:
     return sys.executable
 
 
-def _find_libpython() -> str:
-    """Find libpython for the running interpreter."""
-    ver = f"{sys.version_info.major}.{sys.version_info.minor}"
-    lib_names = [
-        f"libpython{ver}.so.1.0",
-        f"libpython{ver}.so",
-        f"libpython{ver}m.so.1.0",
-        f"libpython{ver}m.so",
-    ]
-    search_dirs = []
-    libdir = sysconfig.get_config_var("LIBDIR")
-    if libdir:
-        search_dirs.append(libdir)
-    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
-    search_dirs.append(os.path.join(os.path.dirname(exe_dir), "lib"))
-    search_dirs.append(exe_dir)
-    for directory in search_dirs:
-        for name in lib_names:
-            path = os.path.join(directory, name)
-            if os.path.exists(path):
-                return path
-        matches = sorted(glob.glob(os.path.join(directory, f"libpython{ver}*.so*")))
-        if matches:
-            return matches[0]
-    return ""
 
-
-def _build_ld_preload(so_file: str) -> str:
-    # We DO NOT prepend libpython anymore. Preloading libpython into a
-    # Python executable causes two libpythons to be loaded, which leads to
-    # double free or corruption (fasttop) upon process exit/destructor call.
-    so_path = os.path.abspath(so_file)
-    return so_path
 
 
 def _build_pythonpath_parts(workspace: str, target_file: Optional[str]) -> list[str]:
@@ -201,27 +169,22 @@ def run_isolated_check(
     *,
     workspace: str,
     target_file: Optional[str] = None,
-    so_file: str,
+    check_env: dict = None,
     timeout: int = 30,
 ) -> Tuple[bool, dict]:
-    """Run a checker helper script inside a fresh process with LD_PRELOAD."""
+    """Run a checker helper script inside a fresh process with custom environment."""
     workspace = os.path.abspath(workspace)
     if not os.path.exists(workspace):
         return False, {"error": f"Invalid workspace: {workspace}"}
-    if not so_file:
-        return False, {"error": "check_script_env is empty, cannot run isolated_ld_preload mode"}
-
-    so_file = os.path.abspath(so_file)
-    if not os.path.exists(so_file):
-        return False, {"error": f"Shared library not found: {so_file}"}
+    if not check_env:
+        return False, {"error": "check_env is empty, cannot run isolated mode"}
 
     helper_script = os.path.join(os.path.dirname(__file__), helper_script_name)
     if not os.path.exists(helper_script):
         return False, {"error": f"Helper script not found: {helper_script}"}
 
     env = os.environ.copy()
-    env["LD_PRELOAD"] = _build_ld_preload(so_file)
-    env["_LD_PRELOAD_HANDLED"] = "1"
+    env.update(check_env)
 
     pythonpath_parts = _build_pythonpath_parts(workspace, target_file)
     if pythonpath_parts:
@@ -250,7 +213,7 @@ def run_isolated_check(
         stdout_info = proc.stdout[:500] if proc.stdout else ""
         stderr_info = proc.stderr[:500] if proc.stderr else ""
         return False, {
-            "error": f"No JSON found in output. stdout: {stdout_info}, stderr: {stderr_info}",
+            "error": f"No JSON found in output. returncode: {proc.returncode}, stdout: {stdout_info}, stderr: {stderr_info}",
         }
 
     if proc.stderr and "stderr" not in result:
@@ -264,22 +227,19 @@ def run_check(
     helper_script_name: str,
     *args: Any,
     timeout: int = 30,
-    so_file: Optional[str] = None,
+    check_env: Optional[dict] = None,
 ) -> Tuple[bool, dict]:
-    """Compatibility wrapper for isolated checker extensions."""
-    if so_file is None:
-        return False, {"error": "so_file is required for run_check in isolated_ld_preload mode"}
+    """Convenience wrapper around run_isolated_check."""
+    if not check_env:
+        return False, {"error": "check_env is required for run_check in isolated mode"}
     return run_isolated_check(
         helper_script_name,
         [target_file, workspace, *args],
         workspace=workspace,
         target_file=target_file,
-        so_file=so_file,
+        check_env=check_env,
         timeout=timeout,
     )
-
-
-run_with_ld_preload = run_check
 
 
 def run_isolated_check_json(
@@ -287,7 +247,7 @@ def run_isolated_check_json(
     check_kwargs: dict,
     *,
     workspace: str,
-    so_file: str,
+    check_env: dict = None,
     timeout: int = 30,
 ) -> Tuple[bool, dict]:
     """Run a checker via run_checker_stub.py with JSON-serialized kwargs.
@@ -299,24 +259,30 @@ def run_isolated_check_json(
 
     run_checker_stub.py deserializes the JSON and dispatches to the
     corresponding _check_xxx function via its internal registry.
+
+    Args:
+        checker_type: The checker type name for dispatch.
+        check_kwargs: Dictionary of arguments to pass to the checker.
+        workspace: Absolute path to the workspace directory.
+        check_env: Dictionary of environment variables to inject into
+            the subprocess.
+        timeout: Maximum execution time in seconds.
     """
+    if not check_env:
+        return False, {"error": "check_env is required for isolated mode"}
+
     workspace = os.path.abspath(workspace)
     if not os.path.exists(workspace):
         return False, {"error": f"Invalid workspace: {workspace}"}
-    if not so_file:
-        return False, {"error": "check_script_env is empty, cannot run isolated mode"}
-
-    so_file = os.path.abspath(so_file)
-    if not os.path.exists(so_file):
-        return False, {"error": f"Shared library not found: {so_file}"}
+    if not check_env:
+        return False, {"error": "check_env is empty, cannot run isolated mode"}
 
     helper_script = os.path.join(os.path.dirname(__file__), "run_checker_stub.py")
     if not os.path.exists(helper_script):
         return False, {"error": f"Helper script not found: {helper_script}"}
 
     env = os.environ.copy()
-    env["LD_PRELOAD"] = _build_ld_preload(so_file)
-    env["_LD_PRELOAD_HANDLED"] = "1"
+    env.update(check_env)
 
     # Derive a target_file for PYTHONPATH from check_kwargs when available.
     target_file = check_kwargs.get("target_file_path") or check_kwargs.get("target_file")
@@ -348,7 +314,7 @@ def run_isolated_check_json(
         stdout_info = proc.stdout[:500] if proc.stdout else ""
         stderr_info = proc.stderr[:500] if proc.stderr else ""
         return False, {
-            "error": f"No JSON found in output. stdout: {stdout_info}, stderr: {stderr_info}",
+            "error": f"No JSON found in output. returncode: {proc.returncode}, stdout: {stdout_info}, stderr: {stderr_info}",
         }
 
     if proc.stderr and "stderr" not in result:

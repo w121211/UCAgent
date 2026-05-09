@@ -17,6 +17,11 @@ import builtins
 
 _saved_ld_preload_full = os.environ.pop("LD_PRELOAD", None)
 
+# Prevent DUT __init__.py from re-spawning the process with LD_PRELOAD.
+# Some DUT packages check _LD_PRELOAD_HANDLED to avoid infinite re-exec.
+if _saved_ld_preload_full:
+    os.environ["_LD_PRELOAD_HANDLED"] = "1"
+
 # Strip libpython from the saved LD_PRELOAD — pytest has its own Python runtime,
 # preloading a second libpython causes double-free corruption.
 def _strip_libpython(ld_preload_str):
@@ -161,3 +166,4 @@ if __name__ == "__main__":
     import io
     sys.stderr = io.StringIO()
     sys.exit(main())
+
